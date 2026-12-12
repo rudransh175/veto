@@ -1,6 +1,7 @@
 #!/bin/bash
-# Step 1 manual build (no Gradle daemon): aapt2 -> kotlinc -> d8 -> zipalign -> apksigner.
-# Gradle project files are included too; on a normal dev machine `./gradlew assembleDebug` also works.
+# Veto 2.0 manual build (no Gradle): aapt2 -> kotlinc -> d8 -> zipalign -> apksigner.
+# Signs with the ORIGINAL debug keystore so 2.0 update-installs over v1
+# (same cert, same package). Never generate a new keystore here.
 set -euo pipefail
 TOOLS=/home/hatch/workspace/tools/android
 export JAVA_HOME=$TOOLS/jdk17
@@ -8,6 +9,7 @@ export PATH=$JAVA_HOME/bin:$PATH
 SDK=$TOOLS/sdk
 BT=$SDK/build-tools/35.0.0
 AJAR=$SDK/platforms/android-35/android.jar
+KEYSTORE=/home/hatch/workspace/reel-blocker-step1/debug.keystore
 cd "$(dirname "$0")"
 OUT=app/build/manual
 rm -rf "$OUT"; mkdir -p "$OUT/compiled" "$OUT/classes" "$OUT/dex"
@@ -27,15 +29,10 @@ $TOOLS/kotlinc/bin/kotlinc @"$OUT/sources.txt" -classpath "$AJAR" -d "$OUT/class
 $BT/d8 --min-api 26 --lib "$AJAR" --output "$OUT/dex" \
   $(find "$OUT/classes" -name '*.class') $TOOLS/kotlinc/lib/kotlin-stdlib.jar
 
-# 4. Add dex, align, sign with debug key
+# 4. Add dex, align, sign with the original key
 cp "$OUT/unsigned.apk" "$OUT/withdex.apk"
 (cd "$OUT/dex" && zip -q "$OLDPWD/$OUT/withdex.apk" classes.dex)
 $BT/zipalign -f 4 "$OUT/withdex.apk" "$OUT/aligned.apk"
-if [ ! -f debug.keystore ]; then
-  keytool -genkeypair -keystore debug.keystore -storepass android -keypass android \
-    -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
-    -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
-fi
-$BT/apksigner sign --ks debug.keystore --ks-pass pass:android --key-pass pass:android \
-  --out ReelBlocker-Step1.apk "$OUT/aligned.apk"
-echo "Built: ReelBlocker-Step1.apk"
+$BT/apksigner sign --ks "$KEYSTORE" --ks-pass pass:android --key-pass pass:android \
+  --out Veto-2.0.apk "$OUT/aligned.apk"
+echo "Built: Veto-2.0.apk"

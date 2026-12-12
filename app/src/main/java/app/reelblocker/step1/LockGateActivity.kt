@@ -4,9 +4,6 @@ import android.animation.ObjectAnimator
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
-import android.graphics.Color
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -20,40 +17,22 @@ import android.widget.LinearLayout
 import android.widget.TextView
 
 /**
- * v3.3 settings-lock gate — the one reusable loosening flow.
+ * Settings-lock gate (v2 themed, same flow as v1): PIN → 60 s countdown
+ * → typed phrase → pending loosening change applied HERE, so a discarded
+ * gate can never half-apply. Leaving mid-countdown aborts.
  *
- * Gate-flow choice: a dedicated Activity (not an overlay in MainActivity).
- * It gets its own lifecycle and back stack, survives tab switches in the
- * caller, and the pending change is applied HERE on success — callers just
- * refresh from prefs on resume, so a discarded gate can never half-apply.
- *
- * Modes:
- *  - MODE_SET_PIN: two PIN entries → PIN stored (salted hash), lock ON.
- *    Tightening, so no gate steps.
- *  - MODE_GATE: PIN → 60 s countdown → typed phrase → pending change applied
- *    (ACTION_TURN_OFF / ACTION_ALLOWANCE / ACTION_LOCK_OFF, and since
- *    v4.1 ACTION_APP_LIMIT — raising a whole-app daily time limit).
- *  - MODE_CHANGE_PIN: the gate, then two new-PIN entries.
- *
- * Rules:
- *  - Wrong PIN: shake + error. 5 wrong attempts (persisted in Prefs, so
- *    reopening the gate doesn't reset them) = a 30 s wait before retry.
- *  - The countdown cannot be skipped: leaving the activity mid-countdown
- *    (onPause without finishing) aborts the whole loosening — nothing is
- *    applied and the caller re-syncs its switches from prefs on resume.
- *  - Phrase match: trimmed, case-insensitive, otherwise exact.
- *  - There is no PIN recovery by design (see the set-PIN blurb + README).
- *  - v4.1.2: launchMode singleTop + an ignoring onNewIntent — a second
- *    launch while a flow is running can't stack a duplicate gate or
- *    restart the countdown; the first flow's pending change survives.
+ * v2 additions: the gate also serves strict mode (gateRequired = lock OR
+ * strict), with two new pending actions — ACTION_STRICT_OFF and
+ * ACTION_SCHEDULE (replacement schedule list stashed in Prefs). Setting
+ * a PIN while "strict_pending" is set switches strict mode on.
  */
 class LockGateActivity : Activity() {
 
+    private lateinit var t: VTheme
     private var mode: String = MODE_SET_PIN
     private var action: String = ""
     private var allowIg: Boolean = true
     private var allowValue: Int = 0
-    // v4.1: pending whole-app time-limit raise (ACTION_APP_LIMIT).
     private var limitIg: Boolean = true
     private var limitValue: Int = 0
 
@@ -61,13 +40,10 @@ class LockGateActivity : Activity() {
     private lateinit var col: LinearLayout
     private var countdownEndMs = 0L
 
-    // PIN step views
     private lateinit var pinInput: EditText
     private lateinit var pinError: TextView
     private lateinit var pinWait: TextView
     private lateinit var pinConfirm: Button
-
-    // Countdown step views
     private lateinit var countNum: TextView
 
     private val handler = Handler(Looper.getMainLooper())
@@ -88,6 +64,7 @@ class LockGateActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        t = Themes.current(this)
         mode = intent.getStringExtra(EXTRA_MODE) ?: MODE_SET_PIN
         action = intent.getStringExtra(EXTRA_ACTION) ?: ""
         allowIg = intent.getBooleanExtra(EXTRA_ALLOW_IG, true)
@@ -95,17 +72,18 @@ class LockGateActivity : Activity() {
         limitIg = intent.getBooleanExtra(EXTRA_LIMIT_IG, true)
         limitValue = intent.getIntExtra(EXTRA_LIMIT_VALUE, 0)
 
-        // Guard: gating with no active lock makes no sense (e.g. a stale
-        // launch). Prefs.lockActive() already treats on-without-PIN as off.
-        if (mode != MODE_SET_PIN && !Prefs.lockActive(this)) {
+        // Gating with no PIN makes no sense (stale launch). Strict mode
+        // implies a PIN exists (enforced when it's switched on).
+        if (mode != MODE_SET_PIN && !Prefs.pinIsSet(this)) {
             finish()
             return
         }
 
         col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Ui.BG)
-            setPadding(dp(24), dp(24), dp(24), dp(24))
+            background = BgDrawable(t)
+            setPadding(Ui.dp(this@LockGateActivity, 24f), Ui.dp(this@LockGateActivity, 24f),
+                Ui.dp(this@LockGateActivity, 24f), Ui.dp(this@LockGateActivity, 24f))
         }
         Ui.applySystemBarInsets(col)
         setContentView(col)
@@ -115,25 +93,14 @@ class LockGateActivity : Activity() {
         handler.post(ticker)
     }
 
-    /**
-     * v4.1.2 re-entry guard: with launchMode="singleTop", a second launch
-     * while this gate is already on top (e.g. a double-tapped gated switch
-     * in MainActivity) is delivered here instead of stacking a second gate.
-     * It is deliberately IGNORED: the in-progress flow keeps its original
-     * mode/action extras, its current step and its countdown end time —
-     * the first flow's pending change is the one that can ever be applied.
-     * (Not calling setIntent either, so nothing re-reads the new extras.)
-     */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        // Intentionally ignored — see above.
+        // Deliberately ignored (v1): a second launch can't stack a gate
+        // or restart the countdown; the first pending change survives.
     }
 
     override fun onPause() {
         super.onPause()
-        // Leaving mid-countdown cancels the loosening outright. (Finishing
-        // normally — apply, cancel button, back — is already a discard or
-        // an apply, never a skip.)
         if (step == STEP_COUNTDOWN && !isFinishing) finish()
     }
 
@@ -153,9 +120,9 @@ class LockGateActivity : Activity() {
         col.addView(pinInput)
         pinError = errorText()
         col.addView(pinError)
-        pinWait = subText("").apply { setTextColor(Ui.RED) }
+        pinWait = subText("").apply { setTextColor(t.bad) }
         col.addView(pinWait)
-        pinConfirm = primaryButton("Continue") { submitPin() }
+        pinConfirm = Ui.primaryButton(this, t, "Continue") { submitPin() }
         col.addView(pinConfirm)
         col.addView(cancelLink())
         updatePinWait()
@@ -169,10 +136,11 @@ class LockGateActivity : Activity() {
         action == ACTION_APP_LIMIT ->
             "to raise the ${if (limitIg) "Instagram" else "YouTube"} app time limit to $limitValue min/day"
         action == ACTION_LOCK_OFF -> "to turn the settings lock OFF"
+        action == ACTION_STRICT_OFF -> "to turn strict mode OFF"
+        action == ACTION_SCHEDULE -> "to change your schedules"
         else -> "to continue"
     }
 
-    /** Returns true while a wrong-PIN wait is still running. */
     private fun updatePinWait(): Boolean {
         val remain = Prefs.lockWaitUntil(this) - System.currentTimeMillis()
         val waiting = remain > 0
@@ -184,7 +152,7 @@ class LockGateActivity : Activity() {
     }
 
     private fun submitPin() {
-        if (updatePinWait()) return // still serving a wrong-PIN wait
+        if (updatePinWait()) return
         val pin = pinInput.text.toString()
         if (!Prefs.verifyPin(this, pin)) {
             val n = Prefs.lockWrongCount(this) + 1
@@ -220,13 +188,9 @@ class LockGateActivity : Activity() {
         col.addView(subText(
             "Loosening is slow on purpose. Stay on this screen — " +
                 "leaving cancels the change and nothing is applied."))
-        countNum = TextView(this).apply {
-            text = "60"
-            textSize = 64f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Ui.TEXT)
+        countNum = Ui.title(this, t, "60", 72f).apply {
             gravity = Gravity.CENTER
-            setPadding(0, dp(36), 0, dp(36))
+            setPadding(0, Ui.dp(this@LockGateActivity, 36f), 0, Ui.dp(this@LockGateActivity, 36f))
         }
         col.addView(countNum)
         col.addView(cancelLink())
@@ -239,19 +203,8 @@ class LockGateActivity : Activity() {
         col.removeAllViews()
         col.addView(titleText("Type it to mean it"))
         col.addView(subText("Type this phrase exactly to apply the change:"))
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(14))
-            background = Ui.glass(this@LockGateActivity)
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(16) }
-        }
-        card.addView(TextView(this).apply {
-            text = "\"$PHRASE\""
-            textSize = 16f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.ITALIC)
-            setTextColor(Ui.TEXT)
+        val card = Ui.card(this, t)
+        card.addView(Ui.text(this, t, "\"$PHRASE\"", 16f, t.text, display = true).apply {
             gravity = Gravity.CENTER
         })
         col.addView(card)
@@ -259,23 +212,22 @@ class LockGateActivity : Activity() {
         val input = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             textSize = 16f
-            setTextColor(Ui.TEXT)
-            setHintTextColor(Ui.FAINT)
+            typeface = t.typeface()
+            setTextColor(t.text)
+            setHintTextColor(t.faint)
             hint = "Type the phrase"
-            setPadding(dp(16), dp(14), dp(16), dp(14))
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(14).toFloat()
-                setColor(Color.parseColor("#1C1C1E"))
-            }
+            setPadding(Ui.dp(this@LockGateActivity, 16f), Ui.dp(this@LockGateActivity, 14f),
+                Ui.dp(this@LockGateActivity, 16f), Ui.dp(this@LockGateActivity, 14f))
+            background = Ui.fieldBg(this@LockGateActivity, t)
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(16) }
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = Ui.dp(this@LockGateActivity, 16f) }
         }
         col.addView(input)
         val err = errorText()
         col.addView(err)
-        col.addView(primaryButton("Apply the change") {
+        col.addView(Ui.primaryButton(this, t, "Apply the change") {
             val typed = input.text.toString().trim()
             if (typed.equals(PHRASE, ignoreCase = true)) {
                 if (mode == MODE_CHANGE_PIN) showNewPinStep(firstTime = false)
@@ -292,7 +244,7 @@ class LockGateActivity : Activity() {
         col.addView(cancelLink())
     }
 
-    // ================= PIN set / change (two entries) =================
+    // ================= PIN set / change =================
 
     private fun showNewPinStep(firstTime: Boolean) {
         step = STEP_NEWPIN
@@ -301,8 +253,8 @@ class LockGateActivity : Activity() {
             col.addView(titleText("Set your PIN"))
             col.addView(subText(
                 "Pick a 4–6 digit PIN. Turning the lock ON is instant — after that, " +
-                    "loosening anything (protection off, a bigger allowance, this lock) " +
-                    "takes the PIN, a 60-second wait and a typed phrase.\n\n" +
+                    "loosening anything (protection off, a bigger allowance, schedules, " +
+                    "this lock) takes the PIN, a 60-second wait and a typed phrase.\n\n" +
                     "Forgot your PIN later? There is NO recovery. The only reset is " +
                     "clearing this app's data or reinstalling — and that erases all " +
                     "your stats too."))
@@ -316,7 +268,8 @@ class LockGateActivity : Activity() {
         col.addView(pin2)
         val err = errorText()
         col.addView(err)
-        col.addView(primaryButton(if (firstTime) "Turn on lock" else "Set new PIN") {
+        col.addView(Ui.primaryButton(this, t,
+            if (firstTime) "Turn on lock" else "Set new PIN") {
             val a = pin1.text.toString()
             val b = pin2.text.toString()
             when {
@@ -328,7 +281,13 @@ class LockGateActivity : Activity() {
                 }
                 else -> {
                     Prefs.setPin(this, a)
-                    if (firstTime) Prefs.setLockEnabled(this, true)
+                    if (firstTime) {
+                        Prefs.setLockEnabled(this, true)
+                        if (Prefs.strictPending(this)) {
+                            Prefs.setStrictMode(this, true)
+                            Prefs.setStrictPending(this, false)
+                        }
+                    }
                     finish()
                 }
             }
@@ -338,34 +297,28 @@ class LockGateActivity : Activity() {
 
     // ================= apply =================
 
-    /** Runs only after the full gate. The change lands in Prefs here; the
-     *  caller's onResume re-reads prefs and repaints (switches included). */
     private fun applyPending() {
         when (action) {
             ACTION_TURN_OFF -> Prefs.setEnabled(this, false)
             ACTION_ALLOWANCE -> Prefs.setAllowance(this, allowIg, allowValue)
             ACTION_APP_LIMIT -> Prefs.setAppLimitMin(this, limitIg, limitValue)
             ACTION_LOCK_OFF -> Prefs.clearPinAndLock(this)
+            ACTION_STRICT_OFF -> Prefs.setStrictMode(this, false)
+            ACTION_SCHEDULE -> Prefs.applyPendingSchedules(this)
         }
     }
 
-    // ================= small view helpers (same language as the app) =================
+    // ================= helpers =================
 
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private fun titleText(s: String) = Ui.title(this, t, s, 26f)
 
-    private fun titleText(s: String) = TextView(this).apply {
-        text = s; textSize = 24f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Ui.TEXT)
+    private fun subText(s: String) = Ui.text(this, t, s, 13.5f, t.muted).apply {
+        setLineSpacing(0f, 1.45f)
+        setPadding(0, Ui.dp(this@LockGateActivity, 8f), 0, 0)
     }
 
-    private fun subText(s: String) = TextView(this).apply {
-        text = s; textSize = 13.5f; setTextColor(Ui.MUTED)
-        setLineSpacing(0f, 1.4f)
-        setPadding(0, dp(8), 0, 0)
-    }
-
-    private fun errorText() = TextView(this).apply {
-        textSize = 13f; setTextColor(Ui.RED)
-        setPadding(0, dp(10), 0, 0)
+    private fun errorText() = Ui.text(this, t, "", 13f, t.bad).apply {
+        setPadding(0, Ui.dp(this@LockGateActivity, 10f), 0, 0)
         visibility = View.GONE
     }
 
@@ -374,43 +327,22 @@ class LockGateActivity : Activity() {
         filters = arrayOf(InputFilter.LengthFilter(6))
         textSize = 22f
         gravity = Gravity.CENTER
-        setTextColor(Ui.TEXT)
-        setHintTextColor(Ui.FAINT)
+        typeface = t.typeface()
+        setTextColor(t.text)
+        setHintTextColor(t.faint)
         hint = hintText
-        setPadding(dp(16), dp(14), dp(16), dp(14))
-        background = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(14).toFloat()
-            setColor(Color.parseColor("#1C1C1E"))
-        }
+        setPadding(Ui.dp(this@LockGateActivity, 16f), Ui.dp(this@LockGateActivity, 14f),
+            Ui.dp(this@LockGateActivity, 16f), Ui.dp(this@LockGateActivity, 14f))
+        background = Ui.fieldBg(this@LockGateActivity, t)
         layoutParams = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(16) }
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = Ui.dp(this@LockGateActivity, 16f) }
     }
 
-    private fun primaryButton(label: String, onClick: () -> Unit) = Button(this).apply {
-        text = label
-        textSize = 15f
-        typeface = Typeface.DEFAULT_BOLD
-        setTextColor(Color.BLACK)
-        Ui.pressable(this)
-        background = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(999).toFloat()
-            setColor(Color.WHITE)
-        }
-        layoutParams = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(20) }
-        setOnClickListener { onClick() }
-    }
-
-    private fun cancelLink() = TextView(this).apply {
-        text = "Cancel"
-        textSize = 13f
-        setTextColor(Ui.FAINT)
+    private fun cancelLink() = Ui.text(this, t, "Cancel", 13f, t.faint).apply {
         gravity = Gravity.CENTER
-        setPadding(0, dp(18), 0, dp(6))
+        setPadding(0, Ui.dp(this@LockGateActivity, 18f), 0, Ui.dp(this@LockGateActivity, 6f))
         isClickable = true
         Ui.pressable(this)
         setOnClickListener { finish() }
@@ -441,6 +373,8 @@ class LockGateActivity : Activity() {
         const val ACTION_ALLOWANCE = "allowance"
         const val ACTION_APP_LIMIT = "app_limit"
         const val ACTION_LOCK_OFF = "lock_off"
+        const val ACTION_STRICT_OFF = "strict_off"
+        const val ACTION_SCHEDULE = "schedule"
 
         private const val STEP_PIN = 0
         private const val STEP_COUNTDOWN = 1
@@ -462,13 +396,13 @@ class LockGateActivity : Activity() {
         }
 
         fun launchTurnOff(ctx: Context) = launchGate(ctx, ACTION_TURN_OFF, true, 0)
-
         fun launchLockOff(ctx: Context) = launchGate(ctx, ACTION_LOCK_OFF, true, 0)
+        fun launchStrictOff(ctx: Context) = launchGate(ctx, ACTION_STRICT_OFF, true, 0)
+        fun launchSchedule(ctx: Context) = launchGate(ctx, ACTION_SCHEDULE, true, 0)
 
         fun launchAllowance(ctx: Context, ig: Boolean, value: Int) =
             launchGate(ctx, ACTION_ALLOWANCE, ig, value)
 
-        /** v4.1: raising a whole-app time limit goes through the same gate. */
         fun launchAppLimit(ctx: Context, ig: Boolean, value: Int) {
             ctx.startActivity(Intent(ctx, LockGateActivity::class.java)
                 .putExtra(EXTRA_MODE, MODE_GATE)

@@ -7,49 +7,30 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.RectF
-import android.graphics.drawable.Drawable
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.view.HapticFeedbackConstants
 import android.view.View
+import android.view.animation.DecelerateInterpolator
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.Switch
+import android.widget.TextView
+import kotlin.math.abs
 
 /**
- * v3.0 design language (from the approved E/F mockups):
- * flat black background, Opal-calm typography, and GLASS cards — translucent
- * white fill + 1px translucent border + a subtle top highlight line. Glass is
- * for cards only: no gradient backgrounds, no glow.
+ * Themed view helpers (v2). Everything visual goes through the current
+ * VTheme tokens — no hardcoded colours outside Theme.kt.
  */
 object Ui {
-    val BG = Color.BLACK
-    val TEXT = Color.WHITE
-    val MUTED = Color.parseColor("#BCBBC0")
-    val FAINT = Color.parseColor("#8E8E93")
-    val PINK = Color.parseColor("#FA114F")   // E accent — attempts ring, today's bar
-    val GREEN = Color.parseColor("#A6FF00")  // minutes-saved ring
-    val CYAN = Color.parseColor("#04C7DD")   // streak ring
-    val FGREEN = Color.parseColor("#30D158") // focus ring / on-state
-    val RED = Color.parseColor("#FF453A")
-    val TRACK = Color.parseColor("#2C2C2E")
-    val BAR = Color.parseColor("#3A3A3C")
-
-    fun dp(ctx: Context, v: Int): Int = (v * ctx.resources.displayMetrics.density).toInt()
+    fun dp(ctx: Context, v: Float): Int = (v * ctx.resources.displayMetrics.density).toInt()
     fun dpF(ctx: Context, v: Float): Float = v * ctx.resources.displayMetrics.density
 
-    /** Glass card background: #14FFFFFF fill, #2AFFFFFF 1px border, top highlight. */
-    fun glass(ctx: Context, radiusDp: Int = 18): Drawable =
-        GlassDrawable(dpF(ctx, radiusDp.toFloat()), dpF(ctx, 1f), dpF(ctx, 10f))
-
-    /**
-     * v3.1 edge-to-edge fix: pad [view] by the system-bar insets (status bar
-     * top, navigation bar bottom) on top of its existing padding. The view's
-     * own background still fills the whole window, so black extends behind
-     * the bars while content never slides underneath them. Framework API
-     * only — no AndroidX.
-     */
+    /** Pad [view] clear of the system bars; background still fills the window. */
     fun applySystemBarInsets(view: View) {
-        val pl = view.paddingLeft
-        val pt = view.paddingTop
-        val pr = view.paddingRight
-        val pb = view.paddingBottom
+        val pl = view.paddingLeft; val pt = view.paddingTop
+        val pr = view.paddingRight; val pb = view.paddingBottom
         view.setOnApplyWindowInsetsListener { v, insets ->
             @Suppress("DEPRECATION")
             val bars = insets.systemWindowInsets
@@ -59,11 +40,10 @@ object Ui {
         view.requestApplyInsets()
     }
 
-    /** Subtle 0.97 press scale for buttons/chips. Native StateListAnimator, zero background cost. */
-    fun pressable(view: View) {
-        fun anim(prop: String, value: Float) = ObjectAnimator.ofFloat(view, prop, value).apply {
-            duration = 110
-        }
+    /** Press scale + haptic tick. Native animator, zero idle cost. */
+    fun pressable(view: View, haptic: Boolean = true) {
+        fun anim(prop: String, value: Float) =
+            ObjectAnimator.ofFloat(view, prop, value).apply { duration = 110 }
         val pressed = AnimatorSet().apply {
             playTogether(anim(View.SCALE_X.name, 0.97f), anim(View.SCALE_Y.name, 0.97f))
         }
@@ -74,141 +54,273 @@ object Ui {
             addState(intArrayOf(android.R.attr.state_pressed), pressed)
             addState(intArrayOf(), released)
         }
+        if (haptic) {
+            val old = view.getTag(TAG_HAPTIC) as? View.OnClickListener
+            if (old == null) {
+                view.setTag(TAG_HAPTIC, true)
+                view.setOnTouchListener { v, e ->
+                    if (e.action == android.view.MotionEvent.ACTION_DOWN)
+                        v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    false
+                }
+            }
+        }
     }
-}
+    private const val TAG_HAPTIC = 0x5645544F // "VETO"
 
-/** Rounded-rect drawable: translucent fill, thin border, 1px highlight near the top edge. */
-class GlassDrawable(
-    private val radius: Float,
-    private val strokeWidth: Float,
-    private val highlightInset: Float
-) : Drawable() {
-    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0x14FFFFFF; style = Paint.Style.FILL
-    }
-    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0x2AFFFFFF; style = Paint.Style.STROKE; strokeWidth = this@GlassDrawable.strokeWidth
-    }
-    private val highlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0x30FFFFFF; style = Paint.Style.FILL
+    // ---- text ----
+    fun text(ctx: Context, t: VTheme, s: String, size: Float, color: Int,
+             bold: Boolean = false, display: Boolean = false): TextView =
+        TextView(ctx).apply {
+            text = s; textSize = size; setTextColor(color)
+            typeface = t.typeface(bold, display)
+            if (display && t.letterSpacing > 0f) letterSpacing = t.letterSpacing
+        }
+
+    fun label(ctx: Context, t: VTheme, s: String): TextView =
+        text(ctx, t, if (t.uppercase) s.uppercase() else s, 11f, t.faint, bold = true).apply {
+            letterSpacing = maxOf(t.letterSpacing, 0.08f)
+        }
+
+    fun title(ctx: Context, t: VTheme, s: String, size: Float = 26f): TextView =
+        text(ctx, t, s, size, t.text, bold = true, display = true)
+
+    // ---- containers ----
+    fun card(ctx: Context, t: VTheme, fill: Int = t.surface,
+             radiusDp: Float = t.radiusDp): LinearLayout =
+        LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = dp(ctx, 16f)
+            val hard = if (t.shadow == ShadowStyle.HARD) dp(ctx, 4f) else 0
+            setPadding(pad, pad, pad + hard, pad + hard)
+            background = CardDrawable(t, fill, radiusDp, ctx.resources.displayMetrics.density)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(ctx, 14f) }
+        }
+
+    fun pill(ctx: Context, t: VTheme, s: String = ""): TextView =
+        text(ctx, t, s, 11.5f, t.text, bold = true).apply {
+            val h = dp(ctx, 11f); val v = dp(ctx, 7f)
+            setPadding(h, v, h, v)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dpF(ctx, 999f)
+                setColor(t.chipBg)
+                if (t.borderWidthDp > 0f) setStroke(dp(ctx, t.borderWidthDp), t.border)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(ctx, 7f) }
+        }
+
+    /** Chip with selected state; restyle via [styleChip]. */
+    fun chip(ctx: Context, t: VTheme, s: String, onClick: () -> Unit): TextView =
+        text(ctx, t, s, 12.5f, t.muted, bold = true).apply {
+            gravity = android.view.Gravity.CENTER
+            pressable(this)
+            val h = dp(ctx, 14f); val v = dp(ctx, 8f)
+            setPadding(h, v, h, v)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(ctx, 8f) }
+            setOnClickListener { onClick() }
+        }
+
+    fun styleChip(ctx: Context, t: VTheme, chip: TextView, selected: Boolean) {
+        chip.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dpF(ctx, 999f)
+            if (selected) {
+                if (t.accent == t.accent2) setColor(t.accent)
+                else {
+                    orientation = GradientDrawable.Orientation.LEFT_RIGHT
+                    colors = intArrayOf(t.accent, t.accent2)
+                }
+            } else setColor(t.chipBg)
+            if (t.borderWidthDp > 0f) setStroke(dp(ctx, t.borderWidthDp), t.border)
+        }
+        chip.setTextColor(if (selected) t.onAccent else t.muted)
     }
 
-    override fun draw(canvas: Canvas) {
-        val b = bounds
-        val rect = RectF(b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat())
-        canvas.drawRoundRect(rect, radius, radius, fillPaint)
-        // Top highlight line, clipped to the card shape, inset from the corners.
-        val path = Path().apply { addRoundRect(rect, radius, radius, Path.Direction.CW) }
-        canvas.save()
-        canvas.clipPath(path)
-        canvas.drawRect(
-            rect.left + highlightInset, rect.top + strokeWidth * 0.5f,
-            rect.right - highlightInset, rect.top + strokeWidth * 1.5f, highlightPaint
+    // ---- buttons ----
+    fun primaryButton(ctx: Context, t: VTheme, s: String, onClick: () -> Unit): Button =
+        Button(ctx).apply {
+            text = s; textSize = 15f
+            typeface = t.typeface(bold = true)
+            isAllCaps = t.uppercase
+            if (t.uppercase) letterSpacing = t.letterSpacing
+            setTextColor(t.onAccent)
+            pressable(this)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dpF(ctx, minOf(t.radiusDp, 28f))
+                orientation = GradientDrawable.Orientation.LEFT_RIGHT
+                colors = intArrayOf(t.accent, t.accent2)
+                if (t.borderWidthDp > 0f) setStroke(dp(ctx, t.borderWidthDp), t.border)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(ctx, 16f) }
+            setPadding(0, dp(ctx, 13f), 0, dp(ctx, 13f))
+            setOnClickListener { onClick() }
+        }
+
+    fun secondaryButton(ctx: Context, t: VTheme, s: String, onClick: () -> Unit): Button =
+        Button(ctx).apply {
+            text = s; textSize = 14f
+            typeface = t.typeface(bold = true)
+            isAllCaps = t.uppercase
+            setTextColor(t.text)
+            pressable(this)
+            background = CardDrawable(t, t.surfaceAlt, minOf(t.radiusDp, 28f),
+                ctx.resources.displayMetrics.density)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(ctx, 10f) }
+            setPadding(0, dp(ctx, 12f), 0, dp(ctx, 12f))
+            setOnClickListener { onClick() }
+        }
+
+    /** Small square stepper / icon button. */
+    fun smallButton(ctx: Context, t: VTheme, s: String, onClick: () -> Unit): Button =
+        Button(ctx).apply {
+            text = s; textSize = 16f
+            typeface = t.typeface(bold = true)
+            setTextColor(t.text)
+            pressable(this)
+            background = CardDrawable(t, t.surfaceAlt, minOf(t.radiusDp, 16f),
+                ctx.resources.displayMetrics.density)
+            layoutParams = LinearLayout.LayoutParams(dp(ctx, 46f), dp(ctx, 42f))
+            setOnClickListener { onClick() }
+        }
+
+    fun fieldBg(ctx: Context, t: VTheme) = GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+        cornerRadius = dpF(ctx, minOf(t.radiusDp, 18f))
+        setColor(t.fieldBg)
+        if (t.borderWidthDp > 0f) setStroke(dp(ctx, t.borderWidthDp), t.border)
+    }
+
+    fun styleSwitch(t: VTheme, sw: Switch) {
+        sw.trackTintList = android.content.res.ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+            intArrayOf(t.good, if (t.dark) 0xFF5A2A2A.toInt() else 0xFFD8CFC0.toInt())
         )
-        canvas.restore()
-        val half = strokeWidth / 2f
-        val inner = RectF(rect.left + half, rect.top + half, rect.right - half, rect.bottom - half)
-        canvas.drawRoundRect(inner, radius, radius, strokePaint)
+        sw.thumbTintList = android.content.res.ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+            intArrayOf(Color.WHITE, if (t.dark) 0xFFFECACA.toInt() else 0xFFFFFFFF.toInt())
+        )
     }
-
-    override fun setAlpha(alpha: Int) {
-        fillPaint.alpha = alpha; strokePaint.alpha = alpha; highlightPaint.alpha = alpha
-    }
-
-    override fun setColorFilter(filter: android.graphics.ColorFilter?) {
-        fillPaint.colorFilter = filter
-    }
-
-    @Deprecated("Deprecated in Java")
-    override fun getOpacity(): Int = android.graphics.PixelFormat.TRANSLUCENT
 }
 
 /**
- * E-style triple activity rings. Fractions are set from real data by the
- * caller (see MainActivity for the denominators); this view only draws.
- * Ring order outer→inner: attempts (pink), minutes saved (green), streak (cyan).
+ * Hand-rolled spring (~30 lines): critically-damped-ish integrator used
+ * for ring fills, counters and tab transitions. No AndroidX physics.
  */
-class RingsView(ctx: Context) : View(ctx) {
-    /** Target fractions (real data). Drawing uses [displayFractions], which
-     *  the intro animation sweeps from 0 up to these. */
-    var fractions = floatArrayOf(0f, 0f, 0f)
-        set(value) {
-            field = value
-            if (intro == null) displayFractions = value.copyOf()
+class Spring(private var value: Float, private val stiffness: Float = 140f,
+             private val damping: Float = 18f) {
+    var target: Float = value
+    private var velocity = 0f
+    val current: Float get() = value
+    val settled: Boolean get() = abs(target - value) < 0.001f && abs(velocity) < 0.01f
+
+    /** Advance by [dtSec]; returns the new value. */
+    fun step(dtSec: Float): Float {
+        val dt = dtSec.coerceIn(0.001f, 0.05f)
+        val force = -stiffness * (value - target) - damping * velocity
+        velocity += force * dt
+        value += velocity * dt
+        if (settled) { value = target; velocity = 0f }
+        return value
+    }
+
+    fun snap(v: Float) { value = v; target = v; velocity = 0f }
+}
+
+/** Triple activity rings, spring-animated toward target fractions. */
+class RingsView(ctx: Context, private val t: VTheme) : View(ctx) {
+    private val springs = Array(3) { Spring(0f) }
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+    }
+    private var lastFrameMs = 0L
+    private val frame = object : Runnable {
+        override fun run() {
+            val now = System.currentTimeMillis()
+            val dt = if (lastFrameMs == 0L) 0.016f else (now - lastFrameMs) / 1000f
+            lastFrameMs = now
+            var moving = false
+            for (s in springs) { s.step(dt); if (!s.settled) moving = true }
             invalidate()
-        }
-
-    private var displayFractions = floatArrayOf(0f, 0f, 0f)
-    private var intro: android.animation.ValueAnimator? = null
-
-    /** v3.1: sweep all three rings 0 → target over ~650 ms, ease-out. Runs
-     *  only while Home is on screen; cancelled if a new one starts. */
-    fun playIntro() {
-        intro?.cancel()
-        val target = fractions
-        intro = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 650
-            interpolator = android.view.animation.DecelerateInterpolator()
-            addUpdateListener { a ->
-                val t = a.animatedValue as Float
-                displayFractions = FloatArray(3) { i -> target.getOrElse(i) { 0f } * t }
-                invalidate()
-            }
-            addListener(object : android.animation.AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: android.animation.Animator) {
-                    displayFractions = target.copyOf()
-                    intro = null
-                    invalidate()
-                }
-            })
-            start()
+            if (moving) postOnAnimation(this) else lastFrameMs = 0L
         }
     }
 
-    private val colors = intArrayOf(Ui.PINK, Ui.GREEN, Ui.CYAN)
-    private val tracks = intArrayOf(
-        Color.parseColor("#330A18"), Color.parseColor("#233300"), Color.parseColor("#06333A")
-    )
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
+    fun setFractions(f: FloatArray, animate: Boolean = true) {
+        for (i in 0..2) {
+            val v = f.getOrElse(i) { 0f }.coerceIn(0f, 1f)
+            if (animate) springs[i].target = v else springs[i].snap(v)
+        }
+        removeCallbacks(frame)
+        lastFrameMs = 0L
+        postOnAnimation(frame)
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(frame)
+        super.onDetachedFromWindow()
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val stroke = width / 11f
+        val density = resources.displayMetrics.density
+        val stroke = maxOf(Ui.dpF(context, t.ringWidthDp), width / 16f)
         paint.strokeWidth = stroke
-        var inset = stroke / 2f + 1f
+        paint.strokeCap = if (t.ringRoundCap) Paint.Cap.ROUND else Paint.Cap.BUTT
+        var inset = stroke / 2f + density
         for (i in 0..2) {
             val rect = RectF(inset, inset, width - inset, height - inset)
-            paint.color = tracks[i]
+            paint.color = t.ringTrack
             canvas.drawArc(rect, 0f, 360f, false, paint)
-            val f = displayFractions.getOrElse(i) { 0f }.coerceIn(0f, 1f)
-            if (f > 0f) {
-                paint.color = colors[i]
+            val f = springs[i].current.coerceIn(0f, 1f)
+            if (f > 0.001f) {
+                // Gradient sweep accent→accent2 on the outer ring only;
+                // inner rings keep their own colours for legibility.
+                if (i == 0 && t.accent != t.accent2) {
+                    paint.shader = android.graphics.SweepGradient(
+                        width / 2f, height / 2f,
+                        intArrayOf(t.accent, t.accent2, t.accent), null)
+                } else paint.shader = null
+                paint.color = t.ringColors[i]
                 canvas.drawArc(rect, -90f, 360f * f, false, paint)
+                paint.shader = null
             }
             inset += stroke + stroke * 0.45f
         }
     }
 }
 
-/** Single ring (Focus countdown). Fraction 0–1, drawn clockwise from top. */
-class RingView(ctx: Context, private val ringColor: Int) : View(ctx) {
+/** Single ring (Focus countdown / splash / onboarding). */
+class RingView(ctx: Context, private val t: VTheme, private val ringColor: Int) : View(ctx) {
     var fraction = 1f
         set(value) { field = value.coerceIn(0f, 1f); invalidate() }
-
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
     }
-
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val stroke = width / 16f
+        val stroke = width / 14f
         paint.strokeWidth = stroke
-        val rect = RectF(stroke / 2f + 1f, stroke / 2f + 1f, width - stroke / 2f - 1f, height - stroke / 2f - 1f)
-        paint.color = Ui.TRACK
+        paint.strokeCap = if (t.ringRoundCap) Paint.Cap.ROUND else Paint.Cap.BUTT
+        val rect = RectF(stroke / 2f + 1f, stroke / 2f + 1f,
+            width - stroke / 2f - 1f, height - stroke / 2f - 1f)
+        paint.color = t.ringTrack
         canvas.drawArc(rect, 0f, 360f, false, paint)
         if (fraction > 0f) {
             paint.color = ringColor
@@ -217,27 +329,161 @@ class RingView(ctx: Context, private val ringColor: Int) : View(ctx) {
     }
 }
 
-/** 7-day bar chart. Bars only — values/day labels are TextViews underneath. */
-class BarsView(ctx: Context) : View(ctx) {
+/** 7-day bar chart, today in accent. */
+class BarsView(ctx: Context, private val t: VTheme) : View(ctx) {
     var values = IntArray(7)
         set(value) { field = value; invalidate() }
-
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         if (values.isEmpty()) return
         val max = maxOf(values.maxOrNull() ?: 0, 1)
         val gap = width * 0.035f
         val barW = (width - gap * (values.size + 1)) / values.size
-        val radius = barW * 0.18f
+        val radius = minOf(barW * 0.3f, Ui.dpF(context, t.radiusDp))
         for (i in values.indices) {
             val h = if (values[i] == 0) height * 0.03f
                 else height * 0.12f + (height * 0.85f) * (values[i].toFloat() / max)
             val left = gap + i * (barW + gap)
-            paint.color = if (i == values.lastIndex) Ui.PINK else Ui.BAR
-            val rect = RectF(left, height - h, left + barW, height.toFloat())
-            canvas.drawRoundRect(rect, radius, radius, paint)
+            if (t.shadow == ShadowStyle.HARD) {
+                paint.color = t.shadowColor
+                canvas.drawRoundRect(RectF(left + 3f, height - h + 3f,
+                    left + barW + 3f, height.toFloat()), radius, radius, paint)
+            }
+            paint.color = if (i == values.lastIndex) t.accent else t.faint
+            if (i != values.lastIndex) paint.alpha = 140 else paint.alpha = 255
+            canvas.drawRoundRect(RectF(left, height - h, left + barW, height.toFloat()),
+                radius, radius, paint)
+            paint.alpha = 255
         }
     }
+}
+
+/**
+ * Live mini-preview of the Home screen in a given theme, drawn from the
+ * theme's own tokens (background, ring, cards, tab bar) for the picker.
+ */
+class MiniHomeView(ctx: Context, private val t: VTheme) : View(ctx) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val bg = BgDrawable(t)
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val w = width.toFloat(); val h = height.toFloat()
+        if (w <= 0 || h <= 0) return
+        canvas.save()
+        val clip = android.graphics.Path().apply {
+            addRoundRect(RectF(0f, 0f, w, h), w * 0.09f, w * 0.09f,
+                android.graphics.Path.Direction.CW)
+        }
+        canvas.clipPath(clip)
+        bg.setBounds(0, 0, width, height)
+        bg.draw(canvas)
+
+        val pad = w * 0.09f
+        // wordmark
+        paint.typeface = t.typeface(bold = true, display = true)
+        paint.textSize = w * 0.115f
+        paint.color = t.text
+        canvas.drawText("Veto" + t.wordmarkSuffix, pad, h * 0.105f, paint)
+        // avatar dot
+        paint.color = t.accent
+        canvas.drawCircle(w - pad - w * 0.05f, h * 0.085f, w * 0.05f, paint)
+        // date line
+        paint.typeface = t.typeface()
+        paint.textSize = w * 0.045f
+        paint.color = t.muted
+        canvas.drawText("Sat 12 Dec", pad, h * 0.145f, paint)
+
+        // hero ring
+        val cx = w / 2f; val cy = h * 0.36f; val r = w * 0.27f
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = w * 0.045f
+        paint.strokeCap = if (t.ringRoundCap) Paint.Cap.ROUND else Paint.Cap.BUTT
+        paint.color = t.ringTrack
+        canvas.drawCircle(cx, cy, r, paint)
+        paint.shader = android.graphics.SweepGradient(cx, cy,
+            intArrayOf(t.accent, t.accent2, t.accent), null)
+        paint.color = t.accent
+        canvas.drawArc(RectF(cx - r, cy - r, cx + r, cy + r), -90f, 265f, false, paint)
+        paint.shader = null
+        paint.style = Paint.Style.FILL
+        paint.typeface = t.typeface(bold = true, display = true)
+        paint.textSize = w * 0.17f
+        paint.color = t.text
+        paint.textAlign = Paint.Align.CENTER
+        canvas.drawText("37", cx, cy + w * 0.045f, paint)
+        paint.typeface = t.typeface(bold = true)
+        paint.textSize = w * 0.038f
+        paint.color = t.muted
+        canvas.drawText("BLOCKED TODAY", cx, cy + w * 0.105f, paint)
+        paint.textAlign = Paint.Align.LEFT
+
+        // stat cards
+        val cardY = h * 0.585f; val cardH = h * 0.095f
+        val gap = w * 0.03f
+        val cardW = (w - pad * 2 - gap * 2) / 3f
+        for (i in 0..2) {
+            val left = pad + i * (cardW + gap)
+            val fill = t.statSurfaces?.getOrNull(i) ?: t.surface
+            drawMiniCard(canvas, RectF(left, cardY, left + cardW, cardY + cardH), fill)
+        }
+        // protection card
+        val protY = cardY + cardH + h * 0.025f
+        drawMiniCard(canvas, RectF(pad, protY, w - pad, protY + h * 0.1f), t.surface)
+        paint.color = t.good
+        val togW = w * 0.16f; val togH = h * 0.038f
+        val togX = w - pad - w * 0.045f - togW
+        val togY = protY + h * 0.05f - togH / 2f
+        canvas.drawRoundRect(RectF(togX, togY, togX + togW, togY + togH),
+            togH / 2f, togH / 2f, paint)
+        paint.color = Color.WHITE
+        canvas.drawCircle(togX + togW - togH / 2f, togY + togH / 2f, togH * 0.38f, paint)
+        // shield glyph block
+        paint.color = t.accent
+        canvas.drawRoundRect(RectF(pad + w * 0.04f, protY + h * 0.028f,
+            pad + w * 0.115f, protY + h * 0.072f), w * 0.02f, w * 0.02f, paint)
+
+        // tab bar
+        val tabY = h * 0.915f
+        paint.color = t.tabBarBg
+        canvas.drawRect(0f, tabY, w, h, paint)
+        for (i in 0..4) {
+            val tx = w * (0.1f + i * 0.2f)
+            paint.color = if (i == 0) t.tabActive else t.faint
+            canvas.drawCircle(tx, tabY + h * 0.032f, w * 0.026f, paint)
+        }
+        canvas.restore()
+    }
+
+    private fun drawMiniCard(canvas: Canvas, rect: RectF, fill: Int) {
+        val r = minOf(Ui.dpF(context, t.radiusDp) * 0.55f, rect.height() / 2f)
+        if (t.shadow == ShadowStyle.HARD) {
+            paint.style = Paint.Style.FILL
+            paint.color = t.shadowColor
+            canvas.drawRoundRect(RectF(rect.left + 3f, rect.top + 3f,
+                rect.right + 3f, rect.bottom + 3f), r, r, paint)
+        }
+        paint.style = Paint.Style.FILL
+        paint.color = fill
+        canvas.drawRoundRect(rect, r, r, paint)
+        if (t.borderWidthDp > 0f) {
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = maxOf(1f, Ui.dpF(context, t.borderWidthDp) * 0.7f)
+            paint.color = t.border
+            canvas.drawRoundRect(rect, r, r, paint)
+            paint.style = Paint.Style.FILL
+        }
+    }
+}
+
+/** Fade+rise tab transition using the spring integrator. */
+fun View.springIn(riseDp: Float = 14f) {
+    val density = resources.displayMetrics.density
+    alpha = 0f
+    translationY = riseDp * density
+    animate().alpha(1f).translationY(0f)
+        .setDuration(240)
+        .setInterpolator(DecelerateInterpolator(1.6f))
+        .start()
 }

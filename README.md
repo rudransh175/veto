@@ -2,9 +2,9 @@
 
 **Veto** is a free, offline Android app that stops the scroll at the moment it starts: it blocks Instagram Reels and YouTube Shorts, gives you a daily allowance if you want one, and makes loosening your own rules deliberately slow.
 
-*Formerly Reel Blocker — renamed to Veto for this first public release, **v1**. The Android package ID is unchanged (`app.reelblocker.step1`), so existing installs update in place with stats, settings and PIN preserved.*
+*Formerly Reel Blocker. The Android package ID is unchanged (`app.reelblocker.step1`), so existing installs update in place with stats, settings and PIN preserved.*
 
-*Versioning note: public releases count up from v1 (v1, v2, v3…). Internally, this build follows the 4.1.x development builds; in Android terms it is versionName `1.0`, versionCode `13` (kept above the development builds so it update-installs over them).*
+*Versioning note: public releases count up from v1 (v1, v2, v3…). **v2** is versionName `2.0`, versionCode `14`, and update-installs over v1 with all data preserved.*
 
 No ads. No account. No subscription. No payment system. **Zero Android permissions in the manifest — not even INTERNET.** Everything is stored on the phone.
 
@@ -18,6 +18,11 @@ No ads. No account. No subscription. No payment system. **Zero Android permissio
 - **Settings lock** — turning protection off, raising an allowance/limit, changing the PIN or turning the lock off requires the PIN, a 60-second countdown and typing a confirmation phrase. Tightening a rule is always instant. The PIN is stored only as a salted SHA-256 hash; there is no PIN recovery by design.
 - **Focus timer** — 15/25/50/90-minute sessions. While a session runs, the apps you choose (Instagram and/or YouTube) are blocked entirely, not just their short-video viewers.
 - **Circle board (offline)** — a private, supportive leaderboard without a server: the app generates a stats code, you share it with your small circle however you like, and you paste their codes back. Boards rank by focus score and time saved; stale snapshots are labelled with their date.
+- **8 themes (new in v2)** — Opal Calm, Aurora Glass, Noir Gold, Editorial Light, Neo-Brutalist, Clay Soft, Cyber Neon and Material Expressive, with a live-preview picker (Shield → Appearance). Every screen re-skins.
+- **Smarter detection (new in v2)** — scored multi-signal engine: view IDs, headers, class hints and screen geometry (full-screen video, action rail, missing tab bar) vote together, so an Instagram/YouTube update renaming one ID degrades detection instead of killing it. Feeds, DMs, Stories and the Shorts shelf still never block. Includes a "Report missed reel" button that captures a shareable detection snapshot.
+- **Schedules (new in v2)** — Study/Sleep presets plus custom block windows. Inside a window, the daily allowance is ignored and blocking is strict.
+- **Strict mode (new in v2)** — weakening protection (turning it off, raising limits, editing schedules) requires the PIN plus a 60-second cooldown. Tightening is always instant.
+- **Service watchdog (new in v2)** — if the phone kills the Accessibility service, Veto warns you in-app instead of silently leaving you unprotected.
 - **Built for low battery** — event-driven Accessibility only: no polling loop, no VPN, no wake-lock, no constant foreground service, no screenshots/OCR/ML.
 
 ## Screenshots
@@ -26,7 +31,7 @@ _Screenshots placeholder — add captures of Home, the block screen, Focus, Shie
 
 ## Install
 
-Veto works on Android 8.0+ (API 26+). Download `Veto.apk` from the GitHub Release titled **Veto** (tag `v1`), then use either method:
+Veto works on Android 8.0+ (API 26+). Download `Veto-2.0.apk` from the GitHub Release titled **Veto 2.0** (tag `v2`), then use either method:
 
 ### Method 1 — Normal install
 
@@ -57,11 +62,11 @@ You need a computer with Android platform-tools.
 3. Connect the phone by USB and accept the debugging prompt on the phone.
 4. On the computer:
    ```bash
-   adb install Veto.apk
+   adb install Veto-2.0.apk
    ```
    For updates later, keep your data and settings with:
    ```bash
-   adb install -r Veto.apk
+   adb install -r Veto-2.0.apk
    ```
 5. Open Veto and enable Accessibility as in Method 1 — **the Android 13+ restricted-settings step (Method 1, step 4) still applies after an ADB install** if the toggle is greyed out.
 

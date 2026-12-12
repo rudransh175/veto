@@ -630,4 +630,90 @@ object Prefs {
 
     fun clearLog(ctx: Context) =
         sp(ctx).edit().remove(KEY_LOG).apply()
+
+    // ================= v2.0 additions (new keys only; v1 keys untouched) =================
+
+    // --- Theme (v2): id of the chosen GUI theme, default Opal Calm. ---
+    fun themeId(ctx: Context): String = sp(ctx).getString("theme_id", "opal") ?: "opal"
+    fun setThemeId(ctx: Context, id: String) =
+        sp(ctx).edit().putString("theme_id", id).apply()
+
+    // --- Strict mode (v2): loosening always goes through the PIN gate,
+    // even if the settings lock itself is off. Requires a PIN (enforced
+    // in the UI; "strict_pending" lets the set-PIN flow switch it on). ---
+    fun strictMode(ctx: Context): Boolean = sp(ctx).getBoolean("strict_mode", false)
+    fun setStrictMode(ctx: Context, on: Boolean) =
+        sp(ctx).edit().putBoolean("strict_mode", on).apply()
+    fun strictPending(ctx: Context): Boolean = sp(ctx).getBoolean("strict_pending", false)
+    fun setStrictPending(ctx: Context, on: Boolean) =
+        sp(ctx).edit().putBoolean("strict_pending", on).apply()
+
+    /** Loosening must pass the gate when the lock OR strict mode is on. */
+    fun gateRequired(ctx: Context): Boolean = lockActive(ctx) || strictMode(ctx)
+
+    // --- Schedules (v2): strict block windows. Stored as lines of
+    // "name|daysMask|startMin|endMin|enabled" (Mon=1..Sun=64). During an
+    // active window (and protection on) the allowance is ignored. ---
+    data class Schedule(
+        val name: String, val daysMask: Int,
+        val startMin: Int, val endMin: Int, val enabled: Boolean
+    ) {
+        fun encode(): String =
+            "${sanitizeName(name)}|$daysMask|$startMin|$endMin|${if (enabled) 1 else 0}"
+        companion object {
+            fun decode(line: String): Schedule? {
+                val f = line.split("|")
+                if (f.size != 5) return null
+                return Schedule(
+                    f[0], f[1].toIntOrNull() ?: return null,
+                    (f[2].toIntOrNull() ?: return null).coerceIn(0, 1439),
+                    (f[3].toIntOrNull() ?: return null).coerceIn(0, 1439),
+                    f[4] == "1")
+            }
+        }
+    }
+
+    fun schedules(ctx: Context): List<Schedule> =
+        (sp(ctx).getString("schedules", "") ?: "").split("\n")
+            .filter { it.isNotBlank() }.mapNotNull { Schedule.decode(it) }
+
+    fun saveSchedules(ctx: Context, list: List<Schedule>) =
+        sp(ctx).edit().putString("schedules", list.joinToString("\n") { it.encode() }).apply()
+
+    /** The enabled schedule covering [now] (local), or null. Overnight
+     *  windows (end <= start) belong to the day they START: 23:00–07:00
+     *  set for Friday still covers Saturday 02:00. */
+    fun activeSchedule(ctx: Context, now: java.time.LocalDateTime = java.time.LocalDateTime.now()): Schedule? {
+        val todayBit = 1 shl (now.dayOfWeek.value - 1) // Mon=1 .. Sun=64
+        val yesterdayBit = 1 shl ((now.dayOfWeek.value + 5) % 7)
+        val mins = now.hour * 60 + now.minute
+        return schedules(ctx).firstOrNull { s ->
+            if (!s.enabled || s.startMin == s.endMin) false
+            else if (s.startMin < s.endMin)
+                (s.daysMask and todayBit) != 0 && mins in s.startMin until s.endMin
+            else
+                ((s.daysMask and todayBit) != 0 && mins >= s.startMin) ||
+                    ((s.daysMask and yesterdayBit) != 0 && mins < s.endMin)
+        }
+    }
+
+    // Pending schedule change waiting behind the gate: the full replacement
+    // list, encoded the same way. Applied by LockGateActivity on success.
+    fun setPendingSchedules(ctx: Context, list: List<Schedule>) =
+        sp(ctx).edit().putString("gate_pending_schedules",
+            list.joinToString("\n") { it.encode() }).apply()
+
+    fun applyPendingSchedules(ctx: Context) {
+        val raw = sp(ctx).getString("gate_pending_schedules", null) ?: return
+        saveSchedules(ctx, raw.split("\n").filter { it.isNotBlank() }
+            .mapNotNull { Schedule.decode(it) })
+        sp(ctx).edit().remove("gate_pending_schedules").apply()
+    }
+
+    // --- Last detection snapshot (v2): the service keeps the most recent
+    // IG/YT screen summary here so Shield's "Report missed reel" can share
+    // exactly what the detector saw, score breakdown included. ---
+    fun setLastSnapshot(ctx: Context, text: String) =
+        sp(ctx).edit().putString("last_snapshot", text).apply()
+    fun lastSnapshot(ctx: Context): String = sp(ctx).getString("last_snapshot", "") ?: ""
 }
